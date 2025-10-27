@@ -1,0 +1,37 @@
+SALON/
+├── .vscode/
+├── admin/ 
+│   ├── dashboard.php 
+│   ├── clients.php
+│   ├── members.php
+│   ├── reports.php
+│   ├── resources.php
+│   └── logout.php
+├── staff/
+│   ├── appointments.php
+│   ├── calendar.php
+│   ├── home.php
+│   ├── logout.php
+│   ├── reports.php
+│   ├── resources.php
+│   ├── script.js
+│   └── styles.css
+├── client/
+│   ├── checkout.php
+│   ├── history.php
+│   ├── profile.php
+│   ├── selectdate.php
+│   ├── selectingstaff.php
+│   └── services.php
+├── images/
+├── vendor/
+├── db_config.php
+├── forgot_password.php
+├── index.php
+├── login.php
+├── login_process.php
+├── password_reset_process.php
+├── register.php
+├── register_process.php
+├── reset_password.php
+└── salon.sql
