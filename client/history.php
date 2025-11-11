@@ -1,234 +1,284 @@
 <?php
-ini_set('display_errors', 1);
-error_reporting(E_ALL);
 session_start();
 require_once __DIR__ . '/../db_config.php';
 
-// Ensure a client is logged in.
-if (!isset($_SESSION['user_id'])) {
-    header("Location: ../login.php");
+if (!isset($_SESSION['user_id']) || $_SESSION['user_role'] !== 'client') {
+    header('Location: ../login.php');
     exit;
 }
 
 $user_id = $_SESSION['user_id'];
+$filter = $_GET['filter'] ?? 'all';
 
-// Retrieve only bookings created by the logged‑in user.
-$stmt = $pdo->prepare("
-    SELECT b.*, 
-           r.name AS service_name,
-           DATE_FORMAT(b.booking_date, '%m/%d/%Y') AS booking_date_formatted,
-           DATE_FORMAT(b.booking_date, '%h:%i %p') AS booking_time_formatted,
-           CASE 
-               WHEN b.status = 'pending' THEN 'status-pending'
-               WHEN b.status = 'confirmed' THEN 'status-approved'
-               WHEN b.status = 'cancelled' THEN 'status-canceled'
-               ELSE ''
-           END AS status_class
-    FROM bookings b 
-    JOIN resources r ON b.service_id = r.id 
-    WHERE b.user_id = ? 
-    ORDER BY b.booking_date DESC
-");
-$stmt->execute([$user_id]);
-$bookings = $stmt->fetchAll(PDO::FETCH_ASSOC);
+try {
+    $where_clause = "b.user_id = ?";
+    $params = [$user_id];
+
+    if ($filter === 'upcoming') {
+        $where_clause .= " AND b.booking_date >= NOW() AND b.status != 'cancelled'";
+    } elseif ($filter === 'completed') {
+        $where_clause .= " AND b.booking_date < NOW() AND b.status = 'completed'";
+    } elseif ($filter === 'cancelled') {
+        $where_clause .= " AND b.status = 'cancelled'";
+    }
+
+    $stmt = $pdo->prepare("
+        SELECT
+            b.id,
+            b.booking_date,
+            b.status,
+            b.amount_paid,
+            b.notes,
+            r.name as service_name,
+            r.price,
+            r.duration_minutes,
+            u.fullname as staff_name,
+            sr.rating,
+            sr.comment
+        FROM bookings b
+        JOIN resources r ON b.service_id = r.id
+        JOIN users u ON b.staff_id = u.id
+        LEFT JOIN service_ratings sr ON b.id = sr.booking_id
+        WHERE $where_clause
+        ORDER BY b.booking_date DESC
+    ");
+    $stmt->execute($params);
+    $bookings = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+} catch (PDOException $e) {
+    error_log("History page error: " . $e->getMessage());
+    $_SESSION['error'] = 'Could not load booking history';
+    $bookings = [];
+}
+
+function get_user_initials() {
+    global $pdo, $user_id;
+    try {
+        $stmt = $pdo->prepare("SELECT fullname FROM users WHERE id = ?");
+        $stmt->execute([$user_id]);
+        $name = $stmt->fetchColumn();
+        $names = explode(' ', trim($name));
+        $initials = '';
+        foreach ($names as $part) {
+            if (!empty($part)) $initials .= strtoupper($part[0]);
+        }
+        return $initials ?: 'CL';
+    } catch (Exception $e) {
+        return 'CL';
+    }
+}
+
+function get_status_badge($status) {
+    $colors = [
+        'pending' => ['badge-warning', 'Pending'],
+        'confirmed' => ['badge-primary', 'Confirmed'],
+        'completed' => ['badge-success', 'Completed'],
+        'cancelled' => ['badge-error', 'Cancelled'],
+        'no_show' => ['badge-error', 'No Show']
+    ];
+    $badge = $colors[$status] ?? ['badge-primary', ucfirst($status)];
+    return '<span class="badge ' . $badge[0] . '">' . $badge[1] . '</span>';
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>History</title>
+  <title>Booking History - His & Her Salon</title>
+  <link rel="stylesheet" href="../design-system.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
   <style>
-    /* Reset and Base Styles */
-    * {
-      margin: 0;
-      padding: 0;
-      box-sizing: border-box;
-      font-family: 'Segoe UI', Arial, sans-serif;
-    }
     body {
-      background-color: #f8f9fa;
+      background-color: var(--color-background-alt);
     }
-    /* Top Navigation (Pink Bar) */
-    .nav-container {
-      display: flex;
-      align-items: center;
-      gap: 16px;
-      padding: 12px 24px;
+
+    .navbar {
       background: linear-gradient(90deg, #FFC5D3, #C061FF);
+      padding: var(--spacing-md) var(--spacing-lg);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
       position: fixed;
       width: 100%;
       top: 0;
-      z-index: 1000;
-      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+      z-index: var(--z-fixed);
+      box-shadow: var(--shadow-md);
     }
-    .menu-button {
-      cursor: pointer;
-      padding: 8px;
-      border: none;
-      background: none;
-      font-size: 24px;
-      color: #000;
-    }
-    .nav-title {
-      font-size: 18px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 1px;
-      color: #000;
-    }
-    /* Side Navigation Drawer (Purple) */
-    .nav-drawer {
-      position: fixed;
-      left: -250px;
-      top: 0;
-      width: 250px;
-      height: 100%;
-      background-color: #C061FF;
-      box-shadow: 2px 0 8px rgba(0,0,0,0.1);
-      transition: 0.3s;
-      padding-top: 70px;
-      z-index: 999;
-    }
-    .nav-drawer.active {
-      left: 0;
-    }
-    .nav-item {
-      display: block;
-      padding: 14px 24px;
-      color: #fff;
-      text-decoration: none;
-      cursor: pointer;
-      transition: 0.2s;
-      font-size: 14px;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      border-bottom: 1px solid rgba(255,255,255,0.2);
-    }
-    .nav-item:hover {
-      background-color: rgba(255,255,255,0.1);
-      text-decoration: none;
-    }
-    .nav-item.active {
-      background-color: rgba(255,255,255,0.2);
-    }
-    /* Main Content */
-    .content {
-      margin-top: 70px;
-      padding: 24px;
-    }
-    .dashboard-section {
-      background: #fff;
-      border-radius: 8px;
-      padding: 24px;
-      margin-bottom: 24px;
-      box-shadow: 0 2px 4px rgba(0,0,0,0.05);
-    }
-    .section-title {
-      color: #202124;
-      margin-bottom: 20px;
-      font-size: 20px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-    }
-    /* Reservation List & Status */
-    .reservation-list {
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
-    .reservation-item {
-      background-color: #FFC5D3;
-      border-radius: 8px;
-      padding: 16px;
+
+    .navbar-brand {
+      font-size: var(--font-size-lg);
+      font-weight: var(--font-weight-bold);
+      color: white;
       display: flex;
       align-items: center;
+      gap: var(--spacing-sm);
+    }
+
+    .container-history {
+      margin-top: 80px;
+      max-width: 1000px;
+      margin-left: auto;
+      margin-right: auto;
+      padding: var(--spacing-lg);
+    }
+
+    .page-title {
+      font-size: var(--font-size-3xl);
+      font-weight: var(--font-weight-bold);
+      margin-bottom: var(--spacing-xl);
+      color: var(--color-text-primary);
+    }
+
+    .filter-tabs {
+      display: flex;
+      gap: var(--spacing-md);
+      margin-bottom: var(--spacing-xl);
+      border-bottom: 2px solid var(--color-border);
+    }
+
+    .filter-tab {
+      padding: var(--spacing-md) var(--spacing-lg);
+      background: none;
+      border: none;
+      cursor: pointer;
+      font-size: var(--font-size-base);
+      color: var(--color-text-secondary);
+      transition: all var(--transition-fast);
+      position: relative;
+    }
+
+    .filter-tab.active {
+      color: var(--color-primary);
+      font-weight: var(--font-weight-semibold);
+    }
+
+    .filter-tab.active::after {
+      content: '';
+      position: absolute;
+      bottom: -2px;
+      left: 0;
+      right: 0;
+      height: 2px;
+      background: var(--color-primary);
+    }
+
+    .booking-card {
+      background: white;
+      border-radius: var(--radius-lg);
+      padding: var(--spacing-lg);
+      margin-bottom: var(--spacing-lg);
+      box-shadow: var(--shadow-sm);
+      border-left: 4px solid var(--color-primary);
+    }
+
+    .booking-header {
+      display: flex;
       justify-content: space-between;
-      box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+      margin-bottom: var(--spacing-lg);
     }
-    .reservation-details {
-      font-size: 16px;
-      color: #000;
+
+    .booking-title {
+      font-weight: var(--font-weight-semibold);
+      margin-bottom: var(--spacing-sm);
     }
-    .status-badge {
-      padding: 6px 12px;
-      border-radius: 4px;
-      color: #fff;
-      font-size: 14px;
-      font-weight: 600;
-      text-transform: uppercase;
+
+    .booking-date {
+      color: var(--color-text-secondary);
+      font-size: var(--font-size-sm);
     }
-    .status-pending {
-      background-color: #ffa500;
+
+    .booking-details {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: var(--spacing-lg);
+      margin-bottom: var(--spacing-lg);
     }
-    .status-approved {
-      background-color: #28a745;
+
+    .detail-item {
+      font-size: var(--font-size-sm);
+      color: var(--color-text-secondary);
     }
-    .status-canceled {
-      background-color: #dc3545;
+
+    .detail-value {
+      font-weight: var(--font-weight-semibold);
+      color: var(--color-text-primary);
     }
-    /* Responsive Adjustments */
-    @media (max-width: 600px) {
-      .reservation-item {
+
+    .empty-state {
+      text-align: center;
+      padding: var(--spacing-3xl) var(--spacing-lg);
+      background: white;
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-sm);
+    }
+
+    @media (max-width: 768px) {
+      .booking-header {
         flex-direction: column;
-        align-items: flex-start;
+      }
+
+      .booking-details {
+        grid-template-columns: 1fr;
       }
     }
   </style>
 </head>
 <body>
-  <!-- Top Navigation -->
-  <nav class="nav-container">
-    <button class="menu-button">☰</button>
-  </nav>
-
-  <!-- Side Navigation Drawer -->
-  <div class="nav-drawer" id="sideDrawer">
-    <a href="profile.php" class="nav-item">Profile</a>
-    <a href="services.php" class="nav-item">Services</a>
-    <a href="history.php" class="nav-item active">History</a>
-    <a href="logout.php" class="nav-item">Logout</a>
-  </div>
-
-  <!-- Main Content -->
-  <div class="content">
-    <div class="dashboard-section">
-      <h2 class="section-title">Your Reservations</h2>
-      <div class="reservation-list">
-        <?php if (!empty($bookings)): ?>
-          <?php foreach ($bookings as $booking): ?>
-            <div class="reservation-item">
-              <div class="reservation-details">
-                <strong>Reservation #<?= htmlspecialchars($booking['id']) ?></strong><br />
-                Service: <?= htmlspecialchars($booking['service_name']) ?><br />
-                Date: <?= htmlspecialchars($booking['booking_date_formatted']) ?><br />
-                Time: <?= htmlspecialchars($booking['booking_time_formatted']) ?>
-              </div>
-              <div class="status-badge <?= $booking['status_class'] ?>">
-                <?= ucfirst($booking['status']) ?>
-              </div>
-            </div>
-          <?php endforeach; ?>
-        <?php else: ?>
-          <p>No reservations found.</p>
-        <?php endif; ?>
-      </div>
+  <div class="navbar">
+    <div class="navbar-brand">
+      <i class="fas fa-spa"></i>
+      His & Her Salon
     </div>
   </div>
 
-  <script>
-    // Toggle side navigation drawer.
-    const menuButton = document.querySelector('.menu-button');
-    const sideDrawer = document.getElementById('sideDrawer');
-    menuButton.addEventListener('click', () => {
-      sideDrawer.classList.toggle('active');
-    });
-    window.addEventListener('click', (e) => {
-      if (!e.target.closest('#sideDrawer') && !e.target.closest('.menu-button')) {
-        sideDrawer.classList.remove('active');
-      }
-    });
-  </script>
+  <div class="container-history">
+    <h1 class="page-title">Booking History</h1>
+
+    <div class="filter-tabs">
+      <button class="filter-tab <?= $filter === 'all' ? 'active' : '' ?>" onclick="location.href='history.php?filter=all'">
+        All
+      </button>
+      <button class="filter-tab <?= $filter === 'upcoming' ? 'active' : '' ?>" onclick="location.href='history.php?filter=upcoming'">
+        Upcoming
+      </button>
+      <button class="filter-tab <?= $filter === 'completed' ? 'active' : '' ?>" onclick="location.href='history.php?filter=completed'">
+        Completed
+      </button>
+      <button class="filter-tab <?= $filter === 'cancelled' ? 'active' : '' ?>" onclick="location.href='history.php?filter=cancelled'">
+        Cancelled
+      </button>
+    </div>
+
+    <?php if (empty($bookings)): ?>
+      <div class="empty-state">
+        <p>No bookings found in this category</p>
+      </div>
+    <?php else: ?>
+      <?php foreach ($bookings as $booking): ?>
+        <div class="booking-card">
+          <div class="booking-header">
+            <div>
+              <div class="booking-title"><?= htmlspecialchars($booking['service_name']) ?></div>
+              <div class="booking-date"><?= date('F d, Y \a\t h:i A', strtotime($booking['booking_date'])) ?></div>
+            </div>
+            <div><?= get_status_badge($booking['status']) ?></div>
+          </div>
+
+          <div class="booking-details">
+            <div class="detail-item">
+              Staff: <div class="detail-value"><?= htmlspecialchars($booking['staff_name']) ?></div>
+            </div>
+            <div class="detail-item">
+              Duration: <div class="detail-value"><?= $booking['duration_minutes'] ?> min</div>
+            </div>
+            <div class="detail-item">
+              Amount: <div class="detail-value">₱<?= number_format($booking['amount_paid'] ?? $booking['price'], 2) ?></div>
+            </div>
+          </div>
+        </div>
+      <?php endforeach; ?>
+    <?php endif; ?>
+  </div>
 </body>
 </html>
